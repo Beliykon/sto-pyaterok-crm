@@ -45,6 +45,7 @@ interface TutorPortalViewProps {
   onUpdateTutorSettings?: (tutorId: string, settings: Partial<Tutor>) => void;
   onOpenScheduleGrid?: () => void;
   onOpenTutorSlotsModal?: (tutor: Tutor) => void;
+  onOpenUserGuide?: () => void;
 }
 
 const AVAILABLE_TIMES = ['10:00', '11:00', '12:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00'];
@@ -63,6 +64,7 @@ export default function TutorPortalView({
   onUpdateTutorSettings,
   onOpenScheduleGrid,
   onOpenTutorSlotsModal,
+  onOpenUserGuide,
 }: TutorPortalViewProps) {
   const [activeTab, setActiveTab] = useState<'schedule' | 'homework' | 'availability' | 'students'>('schedule');
   const [selectedSlotDay, setSelectedSlotDay] = useState(format(new Date(), 'yyyy-MM-dd'));
@@ -253,15 +255,15 @@ export default function TutorPortalView({
             <span>{tutor.isPausedToday ? 'Снять паузу' : 'Взять паузу'}</span>
           </button>
 
-          {/* Open full week slots modal */}
+          {/* Open permanent & weekly slots modal */}
           {onOpenTutorSlotsModal && (
             <button
               onClick={() => onOpenTutorSlotsModal(tutor)}
               className="px-3 py-2 bg-indigo-500 hover:bg-indigo-400 text-white rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm"
-              title="Интерактивное управление и открытие слотов на неделю"
+              title="Настроить постоянное расписание (навсегда) и разовые окна"
             >
               <Sparkles size={14} />
-              <span>Слоты на неделю</span>
+              <span>♾️ График навсегда</span>
             </button>
           )}
 
@@ -288,8 +290,21 @@ export default function TutorPortalView({
             title="Скопировать постоянную ссылку на мой личный кабинет (сохраните в закладки)"
           >
             {isLinkCopied ? <CheckCheck size={14} className="text-white" /> : <LinkIcon size={14} />}
-            <span>{isLinkCopied ? 'Ссылка скопирована ✓' : 'Моя постоянная ссылка'}</span>
+            <span>{isLinkCopied ? 'Ссылка скопирована ✓' : 'Моя ссылка'}</span>
           </button>
+
+          {/* User Guide & Troubleshooting for Tutor */}
+          {onOpenUserGuide && (
+            <button
+              type="button"
+              onClick={onOpenUserGuide}
+              className="px-3 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white rounded-xl text-xs font-extrabold transition-all flex items-center space-x-1.5 shadow-sm border border-amber-300/40 cursor-pointer"
+              title="Шпаргалка: что куда нажимать преподавателю и что делать при сбоях"
+            >
+              <BookOpen size={14} className="text-amber-100" />
+              <span>Шпаргалка</span>
+            </button>
+          )}
 
           {/* Switch tutor dropdown if Admin */}
           {isAdmin && allTutors && onSelectTutor && (
@@ -719,7 +734,7 @@ export default function TutorPortalView({
                 className="w-full py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-xs rounded-xl transition-colors flex items-center justify-center space-x-2"
               >
                 <Sparkles size={15} className="text-indigo-600" />
-                <span>Открыть полную матрицу слотов недели (пакетное открытие)</span>
+                <span>♾️ Настроить постоянное расписание (Навсегда)</span>
               </button>
             )}
 

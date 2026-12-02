@@ -33,7 +33,10 @@ import {
   Save, 
   Phone,
   Target,
-  GraduationCap
+  GraduationCap,
+  Video,
+  ExternalLink,
+  HelpCircle
 } from 'lucide-react';
 import { formatRu } from '../lib/dateUtils';
 
@@ -188,6 +191,18 @@ export default function LessonDetailModal({
     if (ok) {
       setCopiedReminder(true);
       setTimeout(() => setCopiedReminder(false), 2500);
+    }
+  };
+
+  const [copiedVideoLink, setCopiedVideoLink] = useState(false);
+  const rawMeetingUrl = appointment?.meetingUrl || 
+    (appointment?.tutorId ? `https://telemost.yandex.ru/j/100-${appointment.tutorId.replace(/[^a-zA-Z0-9_-]/g, '')}` : 'https://telemost.yandex.ru');
+
+  const handleCopyVideoLink = async () => {
+    const ok = await copyTextToClipboard(rawMeetingUrl);
+    if (ok) {
+      setCopiedVideoLink(true);
+      setTimeout(() => setCopiedVideoLink(false), 2500);
     }
   };
 
@@ -708,6 +723,64 @@ export default function LessonDetailModal({
                 )}
               </div>
             )}
+
+            {/* Video Room Card (Yandex Telemost) - Super obvious for teachers */}
+            <div className="p-4 bg-gradient-to-r from-emerald-50 via-teal-50/70 to-emerald-50 rounded-2xl border-2 border-emerald-300 shadow-2xs space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center space-x-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <Video size={17} />
+                  </div>
+                  <div>
+                    <h4 className="font-extrabold text-emerald-950 text-xs">
+                      Видеокомната онлайн-урока (Яндекс.Телемост)
+                    </h4>
+                    <p className="text-[11px] text-emerald-800 font-medium">
+                      Прямая ссылка для проведения занятия
+                    </p>
+                  </div>
+                </div>
+                <span className="text-[10px] bg-emerald-200 text-emerald-900 font-bold px-2 py-0.5 rounded-full">
+                  Для учителя
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <a
+                  href={rawMeetingUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 min-w-[170px] py-2 px-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-xs transition-colors flex items-center justify-center space-x-1.5"
+                >
+                  <Video size={14} />
+                  <span>Войти в видеокомнату урока</span>
+                  <ExternalLink size={12} className="opacity-70" />
+                </a>
+
+                <button
+                  type="button"
+                  onClick={handleCopyVideoLink}
+                  className="py-2 px-3 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-xs rounded-xl shadow-2xs transition-colors flex items-center space-x-1.5 cursor-pointer"
+                  title="Скопировать ссылку на видеокомнату"
+                >
+                  {copiedVideoLink ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+                  <span>{copiedVideoLink ? 'Скопировано!' : 'Скопировать'}</span>
+                </button>
+              </div>
+
+              {/* Quick instructions for tutor */}
+              <div className="bg-white/80 p-2.5 rounded-xl border border-emerald-200/80 text-[11px] text-slate-700 space-y-1">
+                <div className="font-bold text-emerald-900 flex items-center space-x-1">
+                  <HelpCircle size={13} className="text-emerald-600" />
+                  <span>Шпаргалка: что делать преподавателю</span>
+                </div>
+                <p>1. За 5 минут до времени нажмите <strong>«Войти в видеокомнату»</strong>.</p>
+                <p>2. После завершения урока нажмите ниже зелёную кнопку <strong>«Урок проведён»</strong>.</p>
+                <p className="text-rose-700 font-semibold">
+                  3. Если ученик не подключился через 10 минут — нажмите <strong>«Неявка ученика»</strong>.
+                </p>
+              </div>
+            </div>
 
             {/* Details list */}
             <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2.5 text-xs">

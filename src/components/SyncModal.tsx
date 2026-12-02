@@ -11,11 +11,13 @@ interface SyncModalProps {
   tutors: Tutor[];
   managers?: Manager[];
   openSlots?: Record<string, boolean>;
+  closedSlots?: Record<string, boolean>;
   onRestoreData?: (data: {
     appointments?: Appointment[];
     tutors?: Tutor[];
     managers?: Manager[];
     openSlots?: Record<string, boolean>;
+    closedSlots?: Record<string, boolean>;
   }) => void;
   onResetToDefaults?: () => void;
   onOpenTelegramBot?: () => void;
@@ -28,6 +30,7 @@ export default function SyncModal({
   tutors,
   managers,
   openSlots,
+  closedSlots,
   onRestoreData,
   onResetToDefaults,
   onOpenTelegramBot
@@ -133,6 +136,7 @@ export default function SyncModal({
       tutors,
       managers: managers || [],
       openSlots: openSlots || {},
+      closedSlots: closedSlots || {},
     };
 
     const jsonString = JSON.stringify(backupData, null, 2);

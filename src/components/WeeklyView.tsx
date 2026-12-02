@@ -66,16 +66,24 @@ export default function WeeklyView({
 
   const handleDragOver = (e: React.DragEvent, dateStr: string, hour: string, isOccupied: boolean) => {
     e.preventDefault();
-    e.dataTransfer.dropEffect = isOccupied ? 'none' : 'move';
+    const [slotY, slotM, slotD] = dateStr.split('-').map(Number);
+    const [slotH, slotMin] = hour.split(':').map(Number);
+    const isPast = new Date(slotY, slotM - 1, slotD, slotH, slotMin, 0, 0).getTime() < Date.now();
+
+    e.dataTransfer.dropEffect = (isOccupied || isPast) ? 'none' : 'move';
     if (!dragOverCell || dragOverCell.dateStr !== dateStr || dragOverCell.hour !== hour) {
-      setDragOverCell({ dateStr, hour, isOccupied });
+      setDragOverCell({ dateStr, hour, isOccupied: isOccupied || isPast });
     }
   };
 
   const handleDrop = (e: React.DragEvent, dateStr: string, hour: string, isOccupied: boolean) => {
     e.preventDefault();
+    const [slotY, slotM, slotD] = dateStr.split('-').map(Number);
+    const [slotH, slotMin] = hour.split(':').map(Number);
+    const isPast = new Date(slotY, slotM - 1, slotD, slotH, slotMin, 0, 0).getTime() < Date.now();
+
     const appId = e.dataTransfer.getData('text/plain') || draggedAppId;
-    if (appId && !isOccupied) {
+    if (appId && !isOccupied && !isPast) {
       onRescheduleAppointment(appId, selectedTutor.id, dateStr, hour);
     }
     setDraggedAppId(null);

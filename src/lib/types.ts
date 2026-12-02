@@ -92,6 +92,18 @@ export interface Tutor {
   maxDailyLessons?: number;       // default 5
   defaultWhiteboardUrl?: string;  // e.g. 'https://sboard.online/board/math-diana'
   isPausedToday?: boolean;        // emergency break
+  // Permanent weekly recurring schedule: key `${isoDayOfWeek}_${HH:mm}` (1=Mon..7=Sun)
+  recurringSchedule?: Record<string, boolean>;
+}
+
+export interface TutorScheduleDoc {
+  tutorId: string;
+  recurringSchedule: Record<string, boolean>; // key `${isoDayOfWeek}_${HH:mm}`
+  openSlots: Record<string, boolean>;         // key `${tutorId}_${YYYY-MM-DD}_${HH:mm}`
+  closedSlots: Record<string, boolean>;       // key `${tutorId}_${YYYY-MM-DD}_${HH:mm}`
+  updatedAt: string;
+  updatedBy: string;
+  senderId?: string;
 }
 
 export type LeadOffer = 'grant30' | 'matkapital' | 'trial_free' | 'quiz_diagnostic' | 'standard';

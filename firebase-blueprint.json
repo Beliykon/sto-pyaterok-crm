@@ -2,17 +2,33 @@
   "entities": {
     "SharedCRMState": {
       "title": "SharedCRMState",
-      "description": "Shared online database state for appointments, tutors, managers and open slots",
+      "description": "Shared online database state for appointments, tutors, managers, open slots and date exclusions",
       "type": "object",
       "properties": {
         "appointments": { "type": "array" },
         "openSlots": { "type": "object" },
+        "closedSlots": { "type": "object" },
         "tutors": { "type": "array" },
         "managers": { "type": "array" },
+        "deletedTutorIds": { "type": "array" },
         "updatedAt": { "type": "string" },
         "updatedBy": { "type": "string" }
       },
       "required": ["updatedAt"]
+    },
+    "TutorSchedule": {
+      "title": "TutorSchedule",
+      "description": "Dedicated per-tutor schedule document containing permanent weekly schedule, one-off open slots, and single-date closed exceptions",
+      "type": "object",
+      "properties": {
+        "tutorId": { "type": "string" },
+        "recurringSchedule": { "type": "object" },
+        "openSlots": { "type": "object" },
+        "closedSlots": { "type": "object" },
+        "updatedAt": { "type": "string" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["tutorId", "recurringSchedule", "openSlots", "closedSlots", "updatedAt"]
     },
     "Appointment": {
       "title": "Appointment",
@@ -32,7 +48,7 @@
   "firestore": {
     "/school_state/{stateId}": {
       "schema": { "$ref": "#/entities/SharedCRMState" },
-      "description": "Real-time synchronized school schedule and CRM data"
+      "description": "Real-time synchronized school schedule, CRM data, and per-tutor schedule documents (tutor_schedule_{tutorId})"
     },
     "/appointments/{appointmentId}": {
       "schema": { "$ref": "#/entities/Appointment" },

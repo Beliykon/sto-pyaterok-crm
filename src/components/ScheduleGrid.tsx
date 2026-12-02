@@ -9,6 +9,7 @@ import {
   tutorMatchesFilters, 
   isTrialLesson 
 } from '../lib/filterUtils';
+import { getEffectiveSlotState } from '../lib/scheduleUtils';
 import { 
   Clock, 
   Plus, 
@@ -40,6 +41,7 @@ interface ScheduleGridProps {
   role: UserRole;
   selectedTutorId?: string;
   openSlots: Record<string, boolean>; // key: `${tutorId}_${date}_${hour}`
+  closedSlots?: Record<string, boolean>; // key: `${tutorId}_${date}_${hour}`
   onToggleSlot: (tutorId: string, date: string, hour: string) => void;
   onOpenBooking: (tutorId?: string, dateStr?: string, timeStr?: string) => void;
   onOpenLessonDetail: (appointment: Appointment) => void;
@@ -70,6 +72,7 @@ export default function ScheduleGrid({
   role,
   selectedTutorId,
   openSlots,
+  closedSlots = {},
   onToggleSlot,
   onOpenBooking,
   onOpenLessonDetail,
@@ -107,7 +110,7 @@ export default function ScheduleGrid({
   const redLineTopPx = 64 + ((currentHour - 8) + currentMinute / 60) * 80;
 
   // Filter tutors: for tutor role, strictly isolate to their own schedule column
-  const filteredTutors = tutors.filter(t => {
+  let filteredTutors = tutors.filter(t => {
     if (role === 'tutor') {
       return t.id === selectedTutorId;
     }
@@ -122,6 +125,12 @@ export default function ScheduleGrid({
       appointments
     );
   });
+
+  // Guard against blank screen: if tutor logged in but ID mismatched, fallback to first tutor
+  if (role === 'tutor' && filteredTutors.length === 0 && tutors.length > 0) {
+    const fallbackTutor = tutors.find(t => t.id === selectedTutorId) || tutors[0];
+    filteredTutors = [fallbackTutor];
+  }
 
   const draggedAppointment = appointments.find(a => a.id === draggedAppId);
 
@@ -140,9 +149,13 @@ export default function ScheduleGrid({
 
   const handleDragOver = (e: React.DragEvent, tutorId: string, hour: string, isOccupied: boolean) => {
     e.preventDefault();
-    e.dataTransfer.dropEffect = isOccupied ? 'none' : 'move';
+    const [slotY, slotM, slotD] = formattedSelectedDate.split('-').map(Number);
+    const [slotH, slotMin] = hour.split(':').map(Number);
+    const isPast = new Date(slotY, slotM - 1, slotD, slotH, slotMin, 0, 0).getTime() < currentTime.getTime();
+
+    e.dataTransfer.dropEffect = (isOccupied || isPast) ? 'none' : 'move';
     if (!dragOverCell || dragOverCell.tutorId !== tutorId || dragOverCell.hour !== hour) {
-      setDragOverCell({ tutorId, hour, isOccupied });
+      setDragOverCell({ tutorId, hour, isOccupied: isOccupied || isPast });
     }
   };
 
@@ -150,7 +163,11 @@ export default function ScheduleGrid({
     e.preventDefault();
     setDragOverCell(null);
 
-    if (isOccupied) return;
+    const [slotY, slotM, slotD] = formattedSelectedDate.split('-').map(Number);
+    const [slotH, slotMin] = hour.split(':').map(Number);
+    const isPast = new Date(slotY, slotM - 1, slotD, slotH, slotMin, 0, 0).getTime() < currentTime.getTime();
+
+    if (isOccupied || isPast) return;
     const appId = e.dataTransfer.getData('text/plain');
     if (!appId) return;
 
@@ -253,11 +270,11 @@ export default function ScheduleGrid({
                       <button
                         type="button"
                         onClick={() => onOpenTutorSlotsModal(tutor)}
-                        className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-[10px] font-bold flex items-center space-x-1 transition-colors shrink-0 shadow-2xs"
-                        title={`Открыть и заполнить свободные слоты для ${tutor.shortName}`}
+                        className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-[10px] font-bold flex items-center space-x-1 transition-colors shrink-0 shadow-2xs cursor-pointer"
+                        title={`Настроить постоянное расписание (навсегда) и свободные слоты для ${tutor.shortName}`}
                       >
                         <Zap size={11} className="text-emerald-600" />
-                        <span>Слоты</span>
+                        <span>График / Слоты</span>
                       </button>
                     )}
                   </div>
@@ -287,8 +304,15 @@ export default function ScheduleGrid({
                       a.status !== 'cancelled'
                   );
 
-                  const slotKey = `${tutor.id}_${formattedSelectedDate}_${hour}`;
-                  const isOpenSlot = !!openSlots[slotKey];
+                  const slotState = getEffectiveSlotState(
+                    tutor,
+                    formattedSelectedDate,
+                    hour,
+                    openSlots,
+                    closedSlots
+                  );
+                  const isOpenSlot = slotState !== 'closed';
+                  const isRecurringSlot = slotState === 'open_recurring';
                   const isOccupied = !!appointment;
                   const isOverThisCell =
                     dragOverCell?.tutorId === tutor.id && dragOverCell?.hour === hour;
@@ -443,8 +467,12 @@ export default function ScheduleGrid({
                           {isOpenSlot ? (
                             <>
                               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 mb-1"></span>
-                              <span className="text-[11px] font-bold">Окно открыто</span>
-                              <span className="text-[9px] text-slate-500 mt-0.5">Клик = закрыть</span>
+                              <span className="text-[11px] font-bold flex items-center space-x-1">
+                                <span>{isRecurringSlot ? '♾️ Навсегда' : 'Окно открыто'}</span>
+                              </span>
+                              <span className="text-[9px] text-slate-500 mt-0.5">
+                                {isRecurringSlot ? 'Клик = закрыть день' : 'Клик = закрыть'}
+                              </span>
                             </>
                           ) : (
                             <>
@@ -472,7 +500,9 @@ export default function ScheduleGrid({
                               isPastSlot
                                 ? 'Невозможно записать, т.к. время уже прошло'
                                 : isOpenSlot
-                                ? 'Свободное окно репетитора. Кликните для быстрой записи ученика или нажмите крестик, чтобы убрать слот'
+                                ? (isRecurringSlot
+                                  ? 'Постоянное окно репетитора. Кликните для записи или крестик для закрытия на эту дату'
+                                  : 'Свободное окно репетитора. Кликните для быстрой записи ученика или нажмите крестик, чтобы убрать слот')
                                 : 'Кликните для записи'
                             }
                           >
@@ -480,7 +510,7 @@ export default function ScheduleGrid({
                               <>
                                 <div className="flex items-center space-x-1 text-emerald-700 font-bold text-[11px]">
                                   <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                                  <span>Свободно</span>
+                                  <span>{isRecurringSlot ? '♾️ Свободно' : 'Свободно'}</span>
                                 </div>
                                 <span className="text-[10px] font-semibold text-emerald-800/90 mt-0.5 group-hover:underline">
                                   + Записать

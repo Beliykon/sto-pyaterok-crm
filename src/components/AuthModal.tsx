@@ -15,7 +15,8 @@ import {
   Link as LinkIcon,
   CheckCheck,
   LogOut,
-  Sparkles
+  Sparkles,
+  BookOpen
 } from 'lucide-react';
 
 interface AuthModalProps {
@@ -24,6 +25,7 @@ interface AuthModalProps {
   currentUser: CurrentUser;
   onSelectUser: (user: CurrentUser) => void;
   tutors: Tutor[];
+  onOpenUserGuide?: () => void;
 }
 
 export default function AuthModal({
@@ -32,6 +34,7 @@ export default function AuthModal({
   currentUser,
   onSelectUser,
   tutors,
+  onOpenUserGuide,
 }: AuthModalProps) {
   const [selectedTab, setSelectedTab] = useState<UserRole>(currentUser.role === 'admin' ? 'admin' : 'tutor');
   const [adminPin, setAdminPin] = useState('');
@@ -356,6 +359,24 @@ export default function AuthModal({
             </div>
           )}
         </div>
+
+        {/* Footer with Guide Link */}
+        {onOpenUserGuide && (
+          <div className="px-6 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs">
+            <span className="text-slate-500">Нужна подсказка по работе с CRM?</span>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenUserGuide();
+              }}
+              className="font-bold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1 cursor-pointer"
+            >
+              <BookOpen size={13} />
+              <span>Открыть инструкцию</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -10,12 +10,11 @@ export function extractRussianPhoneDigits(value: string): string {
   // If user pasted or typed full number starting with 7 or 8:
   // e.g. "89161234567" (11 digits) -> strip first digit -> "9161234567"
   // or "+79161234567" (11 digits) -> strip first digit -> "9161234567"
-  if (d.length > 10 && (d.startsWith('7') || d.startsWith('8'))) {
+  // or St. Petersburg "88121234567" -> strip leading 8 -> "8121234567"
+  if (d.length >= 11 && (d.startsWith('7') || d.startsWith('8'))) {
     d = d.slice(1);
   } else if (d.startsWith('7')) {
     // Input starts with 7 from the "+7" prefix
-    d = d.slice(1);
-  } else if (d.startsWith('8') && d.length > 1) {
     d = d.slice(1);
   }
 

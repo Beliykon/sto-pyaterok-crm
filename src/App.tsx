@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Tutor, Appointment, Manager, CurrentUser, UserRole, TrialSalesResult, TutorSlot, PostLessonFeedback, LessonHomework, ConfirmationStatus } from './lib/types';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Tutor, Appointment, Manager, CurrentUser, TrialSalesResult, PostLessonFeedback, LessonHomework, ConfirmationStatus } from './lib/types';
 import { TUTORS, INITIAL_MANAGERS, getInitialAppointments } from './lib/mockData';
 import ScheduleGrid from './components/ScheduleGrid';
 import BookingsList from './components/BookingsList';
@@ -49,34 +49,38 @@ import {
   Wifi,
   BookOpen,
   Smartphone,
-  Bot
+  Bot,
+  AlertTriangle
 } from 'lucide-react';
 import TelegramBotModal from './components/TelegramBotModal';
+import UserGuideModal from './components/UserGuideModal';
 import { 
   sendTelegramMessage, 
   formatBookingNotification, 
   formatRescheduleNotification, 
   formatCancelNotification 
 } from './lib/telegramService';
-import { subscribeToSchoolState, pushSchoolStateToCloud, isFirestoreQuotaExhausted } from './lib/syncService';
+import { 
+  subscribeToSchoolState, 
+  pushSchoolStateToCloud, 
+  saveTutorScheduleToCloud,
+  flushPendingTutorSchedules,
+  getPendingTutorSchedules,
+  isFirestoreQuotaExhausted 
+} from './lib/syncService';
 import { 
   matchesGradeFilter, 
   matchesGoalFilter, 
   matchesLessonTypeFilter, 
   tutorMatchesFilters 
 } from './lib/filterUtils';
-
-export function parseSlotKey(key: string): { tutorId: string; date: string; time: string } | null {
-  const lastUnderscore = key.lastIndexOf('_');
-  if (lastUnderscore === -1) return null;
-  const time = key.slice(lastUnderscore + 1);
-  const remaining = key.slice(0, lastUnderscore);
-  const secondLastUnderscore = remaining.lastIndexOf('_');
-  if (secondLastUnderscore === -1) return null;
-  const date = remaining.slice(secondLastUnderscore + 1);
-  const tutorId = remaining.slice(0, secondLastUnderscore);
-  return { tutorId, date, time };
-}
+import {
+  SCHEDULE_HOURS,
+  isTutorSlotAvailable,
+  toggleDateSlot,
+  filterMapByTutorId,
+  replaceTutorEntriesInMap,
+} from './lib/scheduleUtils';
 
 const SUBJECT_PILLS = [
   { id: 'all', label: 'Все предметы' },
@@ -220,6 +224,34 @@ export default function App() {
     return initial;
   });
 
+  // Tutor Closed Slot Exceptions (persisted to localStorage)
+  const [closedSlots, setClosedSlots] = useState<Record<string, boolean>>(() => {
+    const saved = localStorage.getItem('stopyaterok_closed_slots');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch (e) {
+        console.error('Failed to parse closed slots', e);
+      }
+    }
+    return {};
+  });
+
+  // Refs for synchronous access in async cloud/toggle handlers
+  const tutorsRef = useRef(tutors);
+  const managersRef = useRef(managers);
+  const appointmentsRef = useRef(appointments);
+  const openSlotsRef = useRef(openSlots);
+  const closedSlotsRef = useRef(closedSlots);
+  const currentUserRef = useRef(currentUser);
+
+  tutorsRef.current = tutors;
+  managersRef.current = managers;
+  appointmentsRef.current = appointments;
+  openSlotsRef.current = openSlots;
+  closedSlotsRef.current = closedSlots;
+  currentUserRef.current = currentUser;
+
   // Save to localStorage
   useEffect(() => {
     localStorage.setItem('stopyaterok_user', JSON.stringify(currentUser));
@@ -240,6 +272,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('stopyaterok_open_slots', JSON.stringify(openSlots));
   }, [openSlots]);
+
+  useEffect(() => {
+    localStorage.setItem('stopyaterok_closed_slots', JSON.stringify(closedSlots));
+  }, [closedSlots]);
 
   // Support permanent direct links via ?tutor=... or ?role=... or ?manager=...
   useEffect(() => {
@@ -313,6 +349,8 @@ export default function App() {
 
   // 1. Subscribe to Cloud Updates from other team members in real-time
   useEffect(() => {
+    let flushedPendingOnce = false;
+
     const unsubscribe = subscribeToSchoolState(
       (data) => {
         if (data) {
@@ -320,72 +358,175 @@ export default function App() {
           isRemoteUpdate.current = true;
 
           const deletedSet = new Set<string>(data.deletedTutorIds || []);
+          const pendingTutorMap = getPendingTutorSchedules();
+          const activeModalTutorId = tutorForSlotsModalRef.current?.id;
+          const tutorSchedules = data.tutorSchedules || {};
 
-          if (data.tutors && Array.isArray(data.tutors) && data.tutors.length > 0) {
-            const authoritativeTutors = data.tutors.filter(t => !deletedSet.has(t.id) && t.id !== 'tutor-1');
-            setTutors(authoritativeTutors);
-            localStorage.setItem('stopyaterok_tutors', JSON.stringify(authoritativeTutors));
-          }
+          // Merge tutors + recurringSchedule (protecting any tutor with pending unsent local edits)
+          const baseTutors =
+            data.tutors && Array.isArray(data.tutors) && data.tutors.length > 0
+              ? data.tutors.filter((t) => !deletedSet.has(t.id) && t.id !== 'tutor-1')
+              : tutorsRef.current.filter((t) => !deletedSet.has(t.id) && t.id !== 'tutor-1');
 
-          if (data.openSlots && typeof data.openSlots === 'object') {
-            setOpenSlots(prev => {
-              // If user is currently editing slots in TutorSlotsModal for a tutor, keep that tutor's local edits in progress
-              if (tutorForSlotsModalRef.current) {
-                const activeTutorId = tutorForSlotsModalRef.current.id;
-                const merged: Record<string, boolean> = { ...data.openSlots };
-                Object.entries(prev).forEach(([k, v]) => {
-                  if (v === true && k.startsWith(`${activeTutorId}_`)) {
-                    merged[k] = true;
-                  }
-                });
-                localStorage.setItem('stopyaterok_open_slots', JSON.stringify(merged));
-                return merged;
-              }
-              localStorage.setItem('stopyaterok_open_slots', JSON.stringify(data.openSlots));
-              return data.openSlots;
+          const localTutorById = new Map<string, Tutor>();
+          tutorsRef.current.forEach((t) => localTutorById.set(t.id, t));
+
+          const mergedTutors = baseTutors.map((t) => {
+            const isProtected = Boolean(pendingTutorMap[t.id] || activeModalTutorId === t.id);
+            if (isProtected) {
+              const localTutor = localTutorById.get(t.id);
+              return {
+                ...t,
+                recurringSchedule:
+                  pendingTutorMap[t.id]?.recurringSchedule ??
+                  localTutor?.recurringSchedule ??
+                  t.recurringSchedule,
+              };
+            }
+            const dedicatedSchedule = tutorSchedules[t.id];
+            if (dedicatedSchedule) {
+              return {
+                ...t,
+                recurringSchedule: dedicatedSchedule.recurringSchedule,
+              };
+            }
+            return t;
+          });
+
+          setTutors(mergedTutors);
+          tutorsRef.current = mergedTutors;
+          localStorage.setItem('stopyaterok_tutors', JSON.stringify(mergedTutors));
+
+          // Merge openSlots and closedSlots per tutor:
+          // Priority: pending/active local edits > dedicated tutor_schedule_{id} doc > main_crm_state
+          const nextOpen: Record<string, boolean> = {};
+          const nextClosed: Record<string, boolean> = {};
+
+          const remoteOpen = data.openSlots || {};
+          const remoteClosed = data.closedSlots || {};
+
+          Object.entries(remoteOpen).forEach(([k, v]) => {
+            if (v !== true) return;
+            const firstIdx = k.indexOf('_');
+            const tutId = firstIdx !== -1 ? k.slice(0, firstIdx) : '';
+            if (tutId && (pendingTutorMap[tutId] || activeModalTutorId === tutId || tutorSchedules[tutId] || deletedSet.has(tutId))) {
+              return;
+            }
+            nextOpen[k] = true;
+          });
+
+          Object.entries(remoteClosed).forEach(([k, v]) => {
+            if (v !== true) return;
+            const firstIdx = k.indexOf('_');
+            const tutId = firstIdx !== -1 ? k.slice(0, firstIdx) : '';
+            if (tutId && (pendingTutorMap[tutId] || activeModalTutorId === tutId || tutorSchedules[tutId] || deletedSet.has(tutId))) {
+              return;
+            }
+            nextClosed[k] = true;
+          });
+
+          // Apply authoritative dedicated tutor_schedule_* docs
+          Object.values(tutorSchedules).forEach((schedDoc) => {
+            if (deletedSet.has(schedDoc.tutorId)) return;
+            if (pendingTutorMap[schedDoc.tutorId] || activeModalTutorId === schedDoc.tutorId) return;
+            Object.entries(schedDoc.openSlots || {}).forEach(([k, v]) => {
+              if (v === true) nextOpen[k] = true;
             });
-          }
+            Object.entries(schedDoc.closedSlots || {}).forEach(([k, v]) => {
+              if (v === true) nextClosed[k] = true;
+            });
+          });
 
-          if (data.appointments && Array.isArray(data.appointments)) {
+          // Preserve local slots for any tutor with pending writes or open modal
+          const protectedIds = new Set<string>(Object.keys(pendingTutorMap));
+          if (activeModalTutorId) protectedIds.add(activeModalTutorId);
+
+          protectedIds.forEach((tutId) => {
+            const pendingDoc = pendingTutorMap[tutId];
+            if (pendingDoc) {
+              Object.entries(pendingDoc.openSlots || {}).forEach(([k, v]) => {
+                if (v === true) nextOpen[k] = true;
+              });
+              Object.entries(pendingDoc.closedSlots || {}).forEach(([k, v]) => {
+                if (v === true) nextClosed[k] = true;
+              });
+            } else {
+              const localOpen = filterMapByTutorId(openSlotsRef.current, tutId);
+              const localClosed = filterMapByTutorId(closedSlotsRef.current, tutId);
+              Object.assign(nextOpen, localOpen);
+              Object.assign(nextClosed, localClosed);
+            }
+          });
+
+          setOpenSlots(nextOpen);
+          openSlotsRef.current = nextOpen;
+          localStorage.setItem('stopyaterok_open_slots', JSON.stringify(nextOpen));
+
+          setClosedSlots(nextClosed);
+          closedSlotsRef.current = nextClosed;
+          localStorage.setItem('stopyaterok_closed_slots', JSON.stringify(nextClosed));
+
+          if (data.appointments && Array.isArray(data.appointments) && data.appointments.length > 0) {
             setAppointments(data.appointments);
+            appointmentsRef.current = data.appointments;
             localStorage.setItem('stopyaterok_appointments', JSON.stringify(data.appointments));
           }
 
           if (data.managers && Array.isArray(data.managers) && data.managers.length > 0) {
             setManagers(data.managers);
+            managersRef.current = data.managers;
             localStorage.setItem('stopyaterok_managers', JSON.stringify(data.managers));
           }
 
           setCloudSyncStatus('connected');
           setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+
+          if (!flushedPendingOnce) {
+            flushedPendingOnce = true;
+            flushPendingTutorSchedules().catch(() => {});
+          }
         }
       },
       (err) => {
-        console.warn('Sync connection warning:', err?.message || err);
+        console.warn('Sync connection warning:', err);
         setCloudSyncStatus('offline');
         setLastSyncTime('Переподключение...');
       }
     );
 
-    return () => unsubscribe();
+    const handleOnline = () => {
+      flushPendingTutorSchedules().catch(() => {});
+    };
+    window.addEventListener('online', handleOnline);
+
+    // Safety timeout: ensure local user actions are enabled even if offline
+    const safetyTimer = setTimeout(() => {
+      if (!hasLoadedCloudRef.current) {
+        hasLoadedCloudRef.current = true;
+      }
+    }, 3500);
+
+    return () => {
+      clearTimeout(safetyTimer);
+      window.removeEventListener('online', handleOnline);
+      unsubscribe();
+    };
   }, []);
 
-  // 2. Automatically push local changes to Cloud so colleagues see it (with loop prevention)
+  // 2. Automatically push core CRM changes (appointments, managers, tutor profiles) to Cloud
+  // Per-tutor slot/recurring schedule saves go independently via saveTutorScheduleToCloud so they never collide or cancel!
   useEffect(() => {
-    // CRITICAL: NEVER push to cloud until initial state has been loaded from cloud!
-    // This prevents a stale browser (with old 58 tutors) from overwriting Firestore (with 64 tutors)
     if (!hasLoadedCloudRef.current) {
       return;
     }
 
-    // If change was received from remote sync, do not echo it back
     if (isRemoteUpdate.current) {
       isRemoteUpdate.current = false;
-      lastPushedStateRef.current = JSON.stringify({ appointments, openSlots, tutors, managers });
+      lastPushedStateRef.current = JSON.stringify({ appointments, tutors, managers });
       return;
     }
 
-    const currentState = JSON.stringify({ appointments, openSlots, tutors, managers });
+    const currentState = JSON.stringify({ appointments, tutors, managers });
     if (currentState === lastPushedStateRef.current) {
       return;
     }
@@ -393,7 +534,13 @@ export default function App() {
 
     setCloudSyncStatus('syncing');
     pushSchoolStateToCloud(
-      { appointments, openSlots, tutors, managers },
+      {
+        appointments,
+        openSlots: openSlotsRef.current,
+        closedSlots: closedSlotsRef.current,
+        tutors,
+        managers,
+      },
       currentUser.name
     ).then((success) => {
       if (success) {
@@ -401,7 +548,7 @@ export default function App() {
         setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       }
     });
-  }, [appointments, openSlots, tutors, managers, currentUser.name]);
+  }, [appointments, tutors, managers, currentUser.name]);
 
   // Management modals state
   const [isTutorManagerOpen, setIsTutorManagerOpen] = useState(false);
@@ -410,6 +557,8 @@ export default function App() {
   const [isSyncOpen, setIsSyncOpen] = useState(false);
   const [isPermanentLinkModalOpen, setIsPermanentLinkModalOpen] = useState(false);
   const [isTelegramModalOpen, setIsTelegramModalOpen] = useState(false);
+  const [isUserGuideOpen, setIsUserGuideOpen] = useState(false);
+  const [userGuideTab, setUserGuideTab] = useState<'tutors' | 'managers' | 'troubleshooting' | 'pwa'>('tutors');
   const [tutorForSlotsModal, setTutorForSlotsModal] = useState<Tutor | null>(null);
   useEffect(() => {
     tutorForSlotsModalRef.current = tutorForSlotsModal;
@@ -434,66 +583,54 @@ export default function App() {
     }, 3500);
   };
 
-  // Convert openSlots Record to Array for TutorSlotsModal
-  const currentOpenSlotsArray: TutorSlot[] = useMemo(() => {
-    return Object.entries(openSlots)
-      .filter(([_, isOpen]) => isOpen === true)
-      .map(([key]) => {
-        const parsed = parseSlotKey(key);
-        if (!parsed) return null;
-        return {
-          id: `slot-${parsed.tutorId}-${parsed.date}-${parsed.time}`,
-          tutorId: parsed.tutorId,
-          date: parsed.date,
-          time: parsed.time,
-          isBooked: false,
-        };
-      })
-      .filter((s): s is TutorSlot => s !== null);
-  }, [openSlots]);
+  // Save complete schedule (permanent recurring + one-off openSlots + date exceptions closedSlots) for one tutor
+  const handleSaveTutorSchedule = async (
+    tutorId: string,
+    recurringSchedule: Record<string, boolean>,
+    tutorOpenSlots: Record<string, boolean>,
+    tutorClosedSlots: Record<string, boolean>
+  ): Promise<boolean> => {
+    const nextTutors = tutorsRef.current.map((t) =>
+      t.id === tutorId ? { ...t, recurringSchedule } : t
+    );
+    const nextOpenSlots = replaceTutorEntriesInMap(openSlotsRef.current, tutorId, tutorOpenSlots);
+    const nextClosedSlots = replaceTutorEntriesInMap(closedSlotsRef.current, tutorId, tutorClosedSlots);
 
-  // Batch update slots from TutorSlotsModal (scoped to the active week)
-  const handleBatchSetSlots = (newSlotsForWeek: TutorSlot[], weekDateStrs: string[]) => {
-    if (!tutorForSlotsModal) return;
-    const targetTutorId = tutorForSlotsModal.id;
+    tutorsRef.current = nextTutors;
+    openSlotsRef.current = nextOpenSlots;
+    closedSlotsRef.current = nextClosedSlots;
 
-    setOpenSlots(prev => {
-      const next: Record<string, boolean> = {};
+    localStorage.setItem('stopyaterok_tutors', JSON.stringify(nextTutors));
+    localStorage.setItem('stopyaterok_open_slots', JSON.stringify(nextOpenSlots));
+    localStorage.setItem('stopyaterok_closed_slots', JSON.stringify(nextClosedSlots));
 
-      // Keep only slots that DO NOT belong to this tutor for the current week's dates
-      Object.entries(prev).forEach(([k, v]) => {
-        if (v !== true) return;
-        const parsed = parseSlotKey(k);
-        if (parsed) {
-          if (parsed.tutorId === targetTutorId && weekDateStrs.includes(parsed.date)) {
-            // Deleted / excluded
-            return;
-          }
-          next[k] = true;
-        }
-      });
+    setTutors(nextTutors);
+    setOpenSlots(nextOpenSlots);
+    setClosedSlots(nextClosedSlots);
 
-      // Add new active slots for this week
-      newSlotsForWeek.forEach(s => {
-        if (s.tutorId === targetTutorId && s.date && s.time) {
-          next[`${s.tutorId}_${s.date}_${s.time}`] = true;
-        }
-      });
+    setCloudSyncStatus('syncing');
+    const savedOk = await saveTutorScheduleToCloud(
+      tutorId,
+      recurringSchedule,
+      tutorOpenSlots,
+      tutorClosedSlots,
+      currentUserRef.current.name
+    );
 
-      localStorage.setItem('stopyaterok_open_slots', JSON.stringify(next));
-      pushSchoolStateToCloud(
-        { appointments, openSlots: next, tutors, managers },
-        currentUser.name,
-        true,
-        { scopedTutorId: targetTutorId, scopedWeekDates: weekDateStrs }
-      );
-      return next;
-    });
+    if (savedOk) {
+      setCloudSyncStatus('connected');
+      setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      const targetName = nextTutors.find((t) => t.id === tutorId)?.shortName || 'преподавателя';
+      showToast(`Расписание (${targetName}) сохранено в облаке ✓`);
+    } else {
+      setCloudSyncStatus('offline');
+      showToast('Сохранено локально. Проверьте интернет для синхронизации с облаком');
+    }
 
-    showToast(`Свободные слоты для ${tutorForSlotsModal.shortName} сохранены в облаке ✓`);
+    return savedOk;
   };
 
-  // Free slots counter for the selected date taking filters into account
+  // Free slots counter for the selected date taking permanent + one-off + exceptions + filters into account
   const freeSlotsCount = useMemo(() => {
     const dayStr = format(selectedDate, 'yyyy-MM-dd');
     let count = 0;
@@ -517,19 +654,26 @@ export default function App() {
       a => a.date === dayStr && a.status !== 'cancelled'
     );
 
+    const now = new Date();
+    const isToday = isSameDay(selectedDate, now);
+    const nowTimeStr = format(now, 'HH:mm');
+
     eligibleTutors.forEach(t => {
-      ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00'].forEach(time => {
-        const key = `${t.id}_${dayStr}_${time}`;
-        const isSlotOpen = !!openSlots[key];
+      SCHEDULE_HOURS.forEach(time => {
+        if (isToday && time <= nowTimeStr) {
+          return;
+        }
         const isBooked = dayAppointments.some(a => a.tutorId === t.id && a.startTime === time);
-        if (isSlotOpen && !isBooked) {
+        if (isBooked) return;
+
+        if (isTutorSlotAvailable(t, dayStr, time, openSlots, closedSlots)) {
           count++;
         }
       });
     });
 
     return count;
-  }, [selectedDate, selectedSubject, selectedGradeFilter, selectedGoalFilter, selectedTypeFilter, tutors, appointments, openSlots, currentUser]);
+  }, [selectedDate, selectedSubject, selectedGradeFilter, selectedGoalFilter, selectedTypeFilter, tutors, appointments, openSlots, closedSlots, currentUser]);
 
   // Handle Tutor CRUD
   const handleAddTutor = (newTutorData: Omit<Tutor, 'id'>) => {
@@ -713,26 +857,52 @@ export default function App() {
     setIsBookingOpen(true);
   };
 
-  // Toggle single slot
+  // Toggle single slot cleanly (handles both one-off slots and single-date exceptions for permanent schedule)
   const handleToggleSlot = (tutorId: string, dateStr: string, hour: string) => {
-    const key = `${tutorId}_${dateStr}_${hour}`;
-    setOpenSlots(prev => {
-      const next = { ...prev };
-      if (next[key]) {
-        delete next[key];
-        showToast('Слот убран (окно закрыто)');
+    const foundTutor = tutorsRef.current.find((t) => t.id === tutorId);
+    const targetTutor: Pick<Tutor, 'id' | 'recurringSchedule'> = foundTutor || {
+      id: tutorId,
+      recurringSchedule: {},
+    };
+    const { nextOpenSlots, nextClosedSlots, becameOpen, wasRecurring } = toggleDateSlot(
+      targetTutor,
+      dateStr,
+      hour,
+      openSlotsRef.current,
+      closedSlotsRef.current
+    );
+
+    openSlotsRef.current = nextOpenSlots;
+    closedSlotsRef.current = nextClosedSlots;
+
+    localStorage.setItem('stopyaterok_open_slots', JSON.stringify(nextOpenSlots));
+    localStorage.setItem('stopyaterok_closed_slots', JSON.stringify(nextClosedSlots));
+
+    setOpenSlots(nextOpenSlots);
+    setClosedSlots(nextClosedSlots);
+
+    if (becameOpen) {
+      showToast('Свободное окно открыто и сохраняется в облако...');
+    } else if (wasRecurring) {
+      showToast('Окно закрыто только на этот день (постоянный график сохранён)');
+    } else {
+      showToast('Слот убран (окно закрыто)');
+    }
+
+    setCloudSyncStatus('syncing');
+    saveTutorScheduleToCloud(
+      tutorId,
+      targetTutor.recurringSchedule || {},
+      filterMapByTutorId(nextOpenSlots, tutorId),
+      filterMapByTutorId(nextClosedSlots, tutorId),
+      currentUserRef.current.name
+    ).then((ok) => {
+      if (ok) {
+        setCloudSyncStatus('connected');
+        setLastSyncTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       } else {
-        next[key] = true;
-        showToast('Свободное окно открыто для МОП');
+        setCloudSyncStatus('offline');
       }
-      localStorage.setItem('stopyaterok_open_slots', JSON.stringify(next));
-      pushSchoolStateToCloud(
-        { appointments, openSlots: next, tutors, managers },
-        currentUser.name,
-        false,
-        { scopedTutorId: tutorId }
-      );
-      return next;
     });
   };
 
@@ -756,14 +926,15 @@ export default function App() {
 
     setAppointments(prev => [...prev, newAppointment]);
 
-    // Close the slot
+    // Close one-off slot if present
     const slotKey = `${data.tutorId}_${data.date}_${data.startTime}`;
-    setOpenSlots(prev => {
-      const next = { ...prev };
+    if (openSlotsRef.current[slotKey]) {
+      const next = { ...openSlotsRef.current };
       delete next[slotKey];
+      openSlotsRef.current = next;
       localStorage.setItem('stopyaterok_open_slots', JSON.stringify(next));
-      return next;
-    });
+      setOpenSlots(next);
+    }
 
     // Send automated Telegram notification to school chat/channel
     try {
@@ -799,6 +970,28 @@ export default function App() {
     const targetTutor = tutors.find(t => t.id === newTutorId);
     if (!targetTutor) return;
 
+    // 1. Check if target time is in the past
+    const [year, month, day] = newDate.split('-').map(Number);
+    const [startH, startM] = newStartTime.split(':').map(Number);
+    const chosenDateTime = new Date(year, month - 1, day, startH, startM, 0, 0);
+    if (chosenDateTime.getTime() < Date.now()) {
+      showToast('Невозможно перенести: выбранное время уже прошло');
+      return;
+    }
+
+    // 2. Check if target slot is already occupied by another active appointment
+    const isConflict = appointments.some(
+      a => a.id !== appointmentId &&
+           a.tutorId === newTutorId &&
+           a.date === newDate &&
+           a.startTime === newStartTime &&
+           a.status !== 'cancelled'
+    );
+    if (isConflict) {
+      showToast('Невозможно перенести: этот слот уже занят другим уроком');
+      return;
+    }
+
     // Calculate new end time (+1 hour)
     const [h, m] = newStartTime.split(':').map(Number);
     const endH = String(h + 1).padStart(2, '0');
@@ -822,14 +1015,15 @@ export default function App() {
       })
     );
 
-    // Free the new slot
+    // Clear one-off slot if present
     const newSlotKey = `${newTutorId}_${newDate}_${newStartTime}`;
-    setOpenSlots(prev => {
-      const next = { ...prev };
+    if (openSlotsRef.current[newSlotKey]) {
+      const next = { ...openSlotsRef.current };
       delete next[newSlotKey];
+      openSlotsRef.current = next;
       localStorage.setItem('stopyaterok_open_slots', JSON.stringify(next));
-      return next;
-    });
+      setOpenSlots(next);
+    }
 
     // Send Telegram Reschedule Notification
     if (targetApp) {
@@ -957,6 +1151,7 @@ export default function App() {
     tutors?: Tutor[];
     managers?: Manager[];
     openSlots?: Record<string, boolean>;
+    closedSlots?: Record<string, boolean>;
   }) => {
     if (data.appointments && Array.isArray(data.appointments)) {
       setAppointments(data.appointments);
@@ -969,6 +1164,11 @@ export default function App() {
     }
     if (data.openSlots && typeof data.openSlots === 'object') {
       setOpenSlots(data.openSlots);
+      openSlotsRef.current = data.openSlots;
+    }
+    if (data.closedSlots && typeof data.closedSlots === 'object') {
+      setClosedSlots(data.closedSlots);
+      closedSlotsRef.current = data.closedSlots;
     }
     showToast('База данных успешно восстановлена!');
   };
@@ -979,10 +1179,14 @@ export default function App() {
     localStorage.removeItem('stopyaterok_tutors');
     localStorage.removeItem('stopyaterok_managers');
     localStorage.removeItem('stopyaterok_open_slots');
+    localStorage.removeItem('stopyaterok_closed_slots');
+    localStorage.removeItem('stopyaterok_pending_tutor_schedules');
 
     setAppointments(getInitialAppointments());
     setTutors(TUTORS);
     setManagers(INITIAL_MANAGERS);
+    setClosedSlots({});
+    closedSlotsRef.current = {};
 
     const initial: Record<string, boolean> = {};
     const weekStart = startOfWeek(new Date(), { weekStartsOn: 1 });
@@ -1000,6 +1204,7 @@ export default function App() {
       });
     }
     setOpenSlots(initial);
+    openSlotsRef.current = initial;
     showToast('База данных сброшена к исходным демо-данным');
   };
 
@@ -1088,10 +1293,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setTutorForSlotsModal(currentTutor)}
-                className="text-[11px] font-bold bg-white text-indigo-950 px-3 py-1 rounded-lg shadow-2xs hover:bg-indigo-50 transition-colors flex items-center space-x-1 cursor-pointer"
+                className="text-[11px] font-bold bg-emerald-500 hover:bg-emerald-400 text-white px-3 py-1 rounded-lg shadow-2xs transition-colors flex items-center space-x-1 cursor-pointer"
               >
-                <Zap size={12} className="text-indigo-600" />
-                <span>Открыть / закрыть мои слоты</span>
+                <Zap size={12} className="text-white" />
+                <span>♾️ Постоянное расписание (Навсегда)</span>
               </button>
               <button
                 type="button"
@@ -1288,6 +1493,20 @@ export default function App() {
             >
               <Smartphone size={14} className="text-indigo-600" />
               <span className="hidden sm:inline">Ссылка & PWA</span>
+            </button>
+
+            {/* User Guide & Knowledge Base Button */}
+            <button
+              type="button"
+              onClick={() => setIsUserGuideOpen(true)}
+              className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-extrabold rounded-xl text-xs flex items-center space-x-1.5 shadow-xs transition-all cursor-pointer ring-1 ring-amber-400/50 hover:shadow-sm"
+              title="Инструкция: как пользоваться расписанием, что куда нажимать репетиторам и МОП, и что делать при сбоях"
+            >
+              <BookOpen size={14} className="text-amber-100" />
+              <span>Инструкция</span>
+              <span className="text-[10px] bg-amber-700/60 text-amber-100 px-1.5 py-0.2 rounded-full font-bold uppercase tracking-wider">
+                Помощь
+              </span>
             </button>
 
             {/* Profile / Auth Button */}
@@ -1538,6 +1757,65 @@ export default function App() {
 
       {/* 3. Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 flex flex-col min-h-0">
+        {/* Tutor Friendly Helper Banner */}
+        {currentUser.role === 'tutor' && (
+          <div className="mb-4 p-4 bg-gradient-to-r from-blue-50 via-indigo-50/70 to-blue-50 border border-blue-200 rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+            <div className="flex items-center space-x-3.5">
+              <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold shrink-0 shadow-xs">
+                <GraduationCap size={20} />
+              </div>
+              <div className="text-xs">
+                <div className="flex items-center space-x-2">
+                  <span className="font-extrabold text-blue-950 text-sm">
+                    Кабинет преподавателя: {currentUser.name}
+                  </span>
+                  <span className="text-[10px] bg-blue-100 text-blue-800 font-bold px-2 py-0.5 rounded-full border border-blue-200">
+                    Режим репетитора
+                  </span>
+                </div>
+                <p className="text-blue-900/80 text-[11px] mt-0.5">
+                  👉 <strong>Чтобы не ставить окна каждую неделю:</strong> нажмите <strong>«♾️ Расписание навсегда»</strong>, выберите удобные дни недели 1 раз и нажмите <strong>«Сохранить»</strong> — слоты автоматически появятся на все будущие недели!
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTutorForSlotsModal(currentTutor)}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center space-x-1.5 transition-colors cursor-pointer"
+              >
+                <Zap size={14} />
+                <span>♾️ Расписание навсегда</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setUserGuideTab('tutors');
+                  setIsUserGuideOpen(true);
+                }}
+                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs rounded-xl shadow-xs flex items-center space-x-1.5 transition-colors cursor-pointer"
+              >
+                <BookOpen size={14} />
+                <span>Шпаргалка «Что нажимать»</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setUserGuideTab('troubleshooting');
+                  setIsUserGuideOpen(true);
+                }}
+                className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs rounded-xl transition-colors cursor-pointer flex items-center space-x-1.5"
+                title="Что делать, если что-то не работает или зависло"
+              >
+                <AlertTriangle size={13} className="text-rose-600" />
+                <span>Если не работает</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {viewMode === 'grid' ? (
           <div className="flex-1 min-h-[620px]">
             <ScheduleGrid
@@ -1549,6 +1827,7 @@ export default function App() {
               role={currentUser.role}
               selectedTutorId={currentUser.role === 'tutor' ? selectedTutorId : undefined}
               openSlots={openSlots}
+              closedSlots={closedSlots}
               onToggleSlot={handleToggleSlot}
               onOpenBooking={handleOpenBooking}
               onOpenLessonDetail={app => setSelectedLesson(app)}
@@ -1642,27 +1921,20 @@ export default function App() {
         currentUser={currentUser}
         onSelectUser={handleSelectUser}
         tutors={tutors}
+        onOpenUserGuide={() => setIsUserGuideOpen(true)}
       />
 
-      {/* Point 1: Tutor Free Slots Modal */}
+      {/* Point 1: Tutor Permanent Schedule & Free Slots Modal */}
       {tutorForSlotsModal && (
         <TutorSlotsModal
           isOpen={!!tutorForSlotsModal}
-          onClose={() => {
-            pushSchoolStateToCloud(
-              { appointments, openSlots, tutors, managers },
-              currentUser.name,
-              true,
-              { scopedTutorId: tutorForSlotsModal.id }
-            );
-            setTutorForSlotsModal(null);
-          }}
-          tutor={tutorForSlotsModal}
+          onClose={() => setTutorForSlotsModal(null)}
+          tutor={tutors.find((t) => t.id === tutorForSlotsModal.id) || tutorForSlotsModal}
           weekStart={weekStart}
-          openSlots={currentOpenSlotsArray}
+          openSlots={openSlots}
+          closedSlots={closedSlots}
           appointments={appointments}
-          onToggleSlot={handleToggleSlot}
-          onBatchSetSlots={handleBatchSetSlots}
+          onSaveTutorSchedule={handleSaveTutorSchedule}
         />
       )}
 
@@ -1682,6 +1954,7 @@ export default function App() {
         tutors={tutors}
         managers={managers}
         openSlots={openSlots}
+        closedSlots={closedSlots}
         onRestoreData={handleRestoreData}
         onResetToDefaults={handleResetToDefaults}
         onOpenTelegramBot={() => {
@@ -1704,9 +1977,47 @@ export default function App() {
         onToast={showToast}
       />
 
+      {/* In-App Guide and Troubleshooting Assistant ("Что куда нажимать") */}
+      <UserGuideModal
+        isOpen={isUserGuideOpen}
+        onClose={() => setIsUserGuideOpen(false)}
+        onOpenSyncModal={() => setIsSyncOpen(true)}
+        onOpenTelegramModal={() => setIsTelegramModalOpen(true)}
+        onOpenPermanentLinkModal={() => setIsPermanentLinkModalOpen(true)}
+        onSelectUser={(user) => {
+          setCurrentUser(user);
+          if (user.tutorId) setSelectedTutorId(user.tutorId);
+          localStorage.setItem('stopyaterok_user', JSON.stringify(user));
+          showToast(`Вы вошли как ${user.name}`);
+        }}
+        tutors={tutors}
+        currentRole={currentUser.role}
+        initialTab={userGuideTab}
+      />
+
+      {/* Floating Quick Help Assistant Button ("Что куда нажимать / Если не работает") */}
+      <div className="fixed bottom-4 right-4 z-40">
+        <button
+          type="button"
+          onClick={() => {
+            setUserGuideTab(currentUser.role === 'tutor' ? 'tutors' : 'troubleshooting');
+            setIsUserGuideOpen(true);
+          }}
+          className="group px-3.5 py-2.5 bg-gradient-to-r from-amber-500 via-amber-600 to-amber-700 hover:from-amber-600 hover:to-amber-800 text-white font-extrabold rounded-2xl shadow-xl hover:shadow-2xl flex items-center space-x-2 text-xs transition-all transform hover:-translate-y-0.5 border border-amber-300/40 cursor-pointer"
+          title="Инструкция для преподавателей и МОП: Что куда нажимать и что делать при сбоях"
+        >
+          <span className="flex h-2.5 w-2.5 relative">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-200 opacity-75"></span>
+            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-white"></span>
+          </span>
+          <BookOpen size={15} className="text-amber-100 group-hover:rotate-6 transition-transform" />
+          <span className="tracking-tight">Шпаргалка: что куда нажимать</span>
+        </button>
+      </div>
+
       {/* Floating Notification Toast */}
       {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white rounded-xl px-4 py-3 shadow-lg border border-slate-700 flex items-center space-x-2.5 text-xs font-semibold animate-in slide-in-from-bottom-3 duration-200">
+        <div className="fixed bottom-16 right-4 sm:bottom-5 sm:right-5 z-50 bg-slate-900 text-white rounded-xl px-4 py-3 shadow-lg border border-slate-700 flex items-center space-x-2.5 text-xs font-semibold animate-in slide-in-from-bottom-3 duration-200">
           <CheckCircle2 size={16} className="text-emerald-400 flex-shrink-0" />
           <span>{toastMessage}</span>
           <button

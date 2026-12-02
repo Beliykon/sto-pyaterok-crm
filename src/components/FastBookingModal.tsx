@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Tutor, Appointment, LearningGoal } from '../lib/types';
+import { extractRussianPhoneDigits, formatRussianPhone } from '../lib/phoneUtils';
 import { X, User, Phone, Check, AlertCircle, Target, MessageSquareText } from 'lucide-react';
 
 interface FastBookingModalProps {
@@ -96,27 +97,14 @@ export default function FastBookingModal({
   if (!isOpen) return null;
 
   const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const rawVal = e.target.value;
-    // Strip everything except digits
-    let digits = rawVal.replace(/\D/g, '');
-    // If user typed 7 or 8 at the beginning of raw input, remove leading 7/8
-    if (digits.startsWith('7') || digits.startsWith('8')) {
-      digits = digits.slice(1);
-    }
-    // Limit to max 10 digits
-    digits = digits.slice(0, 10);
+    const digits = extractRussianPhoneDigits(e.target.value);
     setPhoneDigits(digits);
     if (validationError) setValidationError(null);
   };
 
   // Format 10 digits as +7 (XXX) XXX-XX-XX
   const formatPhoneDisplay = (digits: string) => {
-    let res = '+7';
-    if (digits.length > 0) res += ` (${digits.slice(0, 3)}`;
-    if (digits.length >= 3) res += `) ${digits.slice(3, 6)}`;
-    if (digits.length >= 6) res += `-${digits.slice(6, 8)}`;
-    if (digits.length >= 8) res += `-${digits.slice(8, 10)}`;
-    return res;
+    return formatRussianPhone(digits);
   };
 
   const handleAddQuickTag = (tag: string) => {
